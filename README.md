@@ -92,13 +92,20 @@ The v1 model had 26.7 M parameters.
 
 **v1 (course project).** Frame-level on the OMAPS test split: precision 0.72, recall 0.55, F1 0.62 in the project report; the best notebook run reached precision 0.71, recall 0.60, F1 0.65. Both numbers are optimistic, because v1 chose its checkpoint and its 0.96 threshold on that same test split.
 
-**v2.** Run the notebook and fill in this table from the three result files. Every row is note-level `mir_eval` F1 on the OMAPS test split, scored once.
+**v2.** OMAPS test split (26 recordings, 53 minutes), `mir_eval` note metrics with a 50 ms onset tolerance. Checkpoints and thresholds were chosen on a validation split of the training files (8 of 80); the test split was not used for any choice. Run on a Colab T4; raw outputs are in [`results/`](results).
 
-| Model | Note-onset F1 | Note + offset F1 | Frame F1 |
-| --- | --- | --- | --- |
-| Lyra v2, trained on OMAPS only | | | |
-| Kong et al. MAESTRO model, no fine-tuning | | | |
-| Kong et al. MAESTRO model, fine-tuned on OMAPS | | | |
+| Model | Params | Note-onset P | Note-onset R | **Note-onset F1** | Note + offset F1 | Frame F1 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Lyra v2 (CNN + BiGRU), trained on OMAPS only | 1.9 M | 0.809 | 0.751 | **0.778** | 0.336 | 0.680 |
+| Kong et al. MAESTRO model, no fine-tuning | 20 M | 0.597 | 0.783 | **0.674** | 0.128 | 0.462 |
+| Kong et al. MAESTRO model, fine-tuned on OMAPS | 20 M | 0.825 | 0.792 | **0.808** | 0.265 | 0.682 |
+
+Findings:
+
+* **Lyra v2 gets within 3 points of the fine-tuned 20 M model with about a tenth of the parameters**, trained from scratch on about 2.5 hours of audio.
+* **Domain shift is large.** The MAESTRO model scores about 0.97 note F1 on MAESTRO but 0.674 on OMAPS (a Yamaha P-115 digital piano in an ordinary room). Most of the loss is precision: it adds notes that are not in the labels. One epoch of fine-tuning raised validation F1 from 0.728 to 0.836; further epochs did not help.
+* **Timing offset.** [`analyze_offset.py`](analyze_offset.py) shifts predictions against the labels on training files. The MAESTRO model's onsets land about 20 ms before the OMAPS labels (F1 0.734 at 0 ms, 0.776 at +20 ms). Calibrating thresholds and a shift on validation with [`calibrate.py`](calibrate.py) raised the untouched model's test F1 from 0.674 to 0.730. On the fine-tuned model the same calibration lowered test F1 to 0.770, because 8 validation files are too few to pick a shift that holds on the test set, so the fine-tuning script does not calibrate a shift.
+* **Note offsets are the weak point** (note + offset F1 0.27 to 0.34). A likely cause is that the OMAPS labels come from key releases on the digital piano, while the sound can continue after release.
 
 ## What v2 fixes
 
@@ -125,6 +132,9 @@ evaluate.py            score a checkpoint on a prepared split
 transcribe.py          audio file -> MIDI (+ piano-roll PNG)
 pretrained_eval.py     score the MAESTRO-pretrained (or fine-tuned) model on OMAPS
 finetune_pretrained.py fine-tune the MAESTRO-pretrained model on OMAPS
+calibrate.py           tune thresholds and an onset shift on validation, then score test
+analyze_offset.py      measure a constant audio/label time offset on training files
+results/               result files from the Colab runs reported above
 prepare_data.py        audio + labels -> cached CQT features and targets
 app.py                 Gradio demo
 smoke_test.py          end-to-end run on synthetic audio

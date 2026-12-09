@@ -1,0 +1,26 @@
+{
+ "ckpt": "checkpoints/kong_maestro.pth",
+ "split": "test",
+ "thresholds": {
+  "onset": 0.3,
+  "frame": 0.1
+ },
+ "note_onset": {
+  "precision": 0.5969371638488814,
+  "recall": 0.782602631185534,
+  "f1": 0.6737542099957576
+ },
+ "note_onset_offset": {
+  "precision": 0.11503751778995445,
+  "recall": 0.1473418786812651,
+  "f1": 0.12844648597547478
+ },
+ "frame": {
+  "precision": 0.3143061213893402,
+  "recall": 0.8689208728805549,
+  "f1": 0.4616310322058645,
+  "tp": 496378,
+  "fp": 1082904,
+  "fn": 74880
+ }
+}

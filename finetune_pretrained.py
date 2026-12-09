@@ -20,7 +20,7 @@ import torch.nn as nn
 from lyra.data import split_train_val
 from lyra.infer import pick_device
 from lyra.pretrained import (DEFAULT_CKPT, FPS, SR, load_items, load_note_model,
-                             SHIFTS_MS, make_targets, note_loss, predict, score, tune_thresholds)
+                             make_targets, note_loss, predict, score, tune_thresholds)
 
 
 def sample_batch(items, p, batch, rng, seg):
@@ -117,7 +117,7 @@ def main():
     # tune thresholds on validation, then score the test split once
     model, _ = load_note_model(os.path.join(a.out, "best.pth"), dev)
     ck = torch.load(os.path.join(a.out, "best.pth"), map_location="cpu", weights_only=False)
-    thr = tune_thresholds(val, [predict(model, it["audio"], dev) for it in val], SHIFTS_MS)
+    thr = tune_thresholds(val, [predict(model, it["audio"], dev) for it in val])   # no shift: see README
     save(ck["epoch"], thr)
     print(f"best epoch {ck['epoch']}  thresholds tuned on validation: {thr}")
     results = dict(best_epoch=ck["epoch"], thresholds=thr, val_note_onset_f1=best)

@@ -1,0 +1,22 @@
+{
+ "ckpt": "checkpoints/kong_maestro.pth",
+ "calibrated_on": "validation (8 files)",
+ "thresholds": {
+  "onset": 0.6,
+  "frame": 0.1,
+  "shift": 0.02
+ },
+ "test": {
+  "note_onset": {
+   "precision": 0.7083,
+   "recall": 0.7562,
+   "f1": 0.7295
+  },
+  "note_onset_offset": {
+   "f1": 0.1233
+  },
+  "frame": {
+   "f1": 0.4616
+  }
+ }
+}

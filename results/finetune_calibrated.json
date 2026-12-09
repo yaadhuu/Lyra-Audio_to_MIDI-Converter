@@ -1,0 +1,22 @@
+{
+ "ckpt": "runs/finetune/best.pth",
+ "calibrated_on": "validation (8 files)",
+ "thresholds": {
+  "onset": 0.3,
+  "frame": 0.1,
+  "shift": 0.03
+ },
+ "test": {
+  "note_onset": {
+   "precision": 0.7846,
+   "recall": 0.7562,
+   "f1": 0.7699
+  },
+  "note_onset_offset": {
+   "f1": 0.2261
+  },
+  "frame": {
+   "f1": 0.6818
+  }
+ }
+}

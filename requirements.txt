@@ -1,0 +1,9 @@
+torch>=2.1
+numpy
+scipy
+librosa>=0.10
+soundfile
+pretty_midi
+mir_eval
+matplotlib
+tqdm

@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+processed_v2/
+runs/
+smoke_data/
+data/OMAPS/
+*.mid
+*.npz
+.ipynb_checkpoints/
+wandb/
+!examples/*.mid
+*.log

@@ -1,512 +1,121 @@
-<div align="center">
+# Lyra: piano audio to MIDI
 
-<h1>🎵 Lyra — Audio to MIDI Converter</h1>
+[![CI](https://github.com/yaadhuu/Lyra-Audio_to_MIDI-Converter/actions/workflows/ci.yml/badge.svg)](https://github.com/yaadhuu/Lyra-Audio_to_MIDI-Converter/actions/workflows/ci.yml)
 
-<p>
-  <strong>Deep learning-powered automatic piano transcription using CNN-BiLSTM-Attention networks on CQT spectrograms</strong>
-</p>
+Lyra transcribes solo piano recordings into MIDI. It turns audio into a constant-Q spectrogram, predicts note onsets and active notes for all 88 keys with a CNN + BiGRU network, and decodes those predictions into notes.
 
-<p>
-  <img src="https://img.shields.io/badge/Python-3.8%2B-blue?style=for-the-badge&logo=python&logoColor=white" />
-  <img src="https://img.shields.io/badge/PyTorch-2.x-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" />
-  <img src="https://img.shields.io/badge/Librosa-Audio%20DSP-green?style=for-the-badge" />
-  <img src="https://img.shields.io/badge/WandB-Experiment%20Tracking-FFBE00?style=for-the-badge&logo=weightsandbiases&logoColor=black" />
-  <img src="https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge" />
-</p>
-
-<p>
-  <a href="#-overview">Overview</a> •
-  <a href="#-model-architecture">Architecture</a> •
-  <a href="#-project-structure">Structure</a> •
-  <a href="#-setup">Setup</a> •
-  <a href="#-usage">Usage</a> •
-  <a href="#-results">Results</a> •
-  <a href="#-notebooks">Notebooks</a>
-</p>
-
-</div>
-
----
-
-## 🎯 Overview
-
-**Lyra** is a deep learning system for **automatic music transcription (AMT)** — the task of converting raw audio recordings into structured MIDI representations. Given a `.wav` file of piano performance, Lyra predicts which of the 88 piano keys are active at every timestep, producing a playable `.mid` output.
-
-### What Makes This Different
-
-| Feature | Details |
-|---|---|
-| **Feature Extraction** | Constant-Q Transform (CQT) — logarithmic frequency scale matching musical pitch perception |
-| **Model Family** | Three architectures: Simple CNN → CNN-BiLSTM → CNN-BiLSTM+Attention (Hybrid) |
-| **Temporal Modeling** | 3-layer bidirectional LSTM with self-attention over the full sequence |
-| **Class Imbalance Handling** | Weighted Binary Cross-Entropy (pos_weight=15) to handle ~2% positive frames |
-| **Post-processing** | Ultra-precise threshold filtering at 0.96 confidence for clean MIDI output |
-| **Experiment Tracking** | WandB integration for loss curves, metrics, and checkpoint management |
-
----
-
-## 🧠 Model Architecture
-
-Lyra implements three progressively improved model variants, selectable via `config.py`.
-
-### Architecture 1: Simple CNN (`model_type = 'simple'`)
-A 3-block convolutional network for baseline comparison. Treats each time-frame independently — no temporal context.
+It started as a four-person course project at VIT-AP (Midhun Raj, Praneeth G, Aanandh Raja, Yeadhu Krishna P). This repository is version 2: I audited the original pipeline, found the bugs listed under [What v2 fixes](#what-v2-fixes), and rebuilt training, evaluation and inference around them.
 
 ```
-Input (1, 84, 256)
-  → Conv Block × 3  [32 → 64 → 64 filters, kernel 3×3, BatchNorm, ReLU]
-  → Flatten
-  → Linear → 88 note outputs
+audio ──► CQT (264 bins, 3 per semitone, from A0) ──► CNN ──► BiGRU ──► onset head ─┐
+                                                             │                     ▼
+                                                             └──► BiGRU ◄── onset probs
+                                                                    │
+                                                                    ▼
+                                                               frame head ──► onset-gated decoding ──► MIDI
 ```
 
----
-
-### Architecture 2: Improved CNN-BiLSTM-Attention (`model_type = 'improved'`) ⭐ Default
-
-The primary model. Combines spatial feature extraction via deep CNN with sequence modeling via BiLSTM and a self-attention context mechanism.
-
-```
-Input Spectrogram: (batch, 1, 84_freq_bins, 256_time_steps)
-         │
-         ▼
-┌─────────────────────────────────┐
-│   CNN Block 1                   │
-│  Conv2d(1→32) × 2               │
-│  BatchNorm → ReLU               │
-│  MaxPool(1,2) → time/2          │
-│  Dropout(0.2)                   │
-└──────────────┬──────────────────┘
-               │
-               ▼
-┌─────────────────────────────────┐
-│   CNN Block 2                   │
-│  Conv2d(32→64) × 2              │
-│  BatchNorm → ReLU               │
-│  MaxPool(1,2) → time/4          │
-│  Dropout(0.2)                   │
-└──────────────┬──────────────────┘
-               │
-               ▼
-┌─────────────────────────────────┐
-│   CNN Block 3                   │
-│  Conv2d(64→128) × 2             │
-│  BatchNorm → ReLU               │
-│  Dropout(0.2)                   │
-└──────────────┬──────────────────┘
-               │  Reshape: (batch, time/4, 84×128=10752)
-               ▼
-┌─────────────────────────────────┐
-│   BiLSTM (3 layers)             │
-│  hidden=256, bidirectional      │
-│  dropout between layers         │
-│  output: (batch, time, 512)     │
-└──────────────┬──────────────────┘
-               │
-         ┌─────┴─────┐
-         ▼           ▼
-    LSTM Output   Attention
-    (batch,t,512) Context
-                  (batch,t,512)
-         └─────┬─────┘
-               │ Concat → (batch, t, 1024)
-               ▼
-┌─────────────────────────────────┐
-│   FC Head                       │
-│  Linear(1024→512) + LayerNorm   │
-│  Linear(512→256) + LayerNorm    │
-│  Linear(256→88)                 │
-│  + Interpolate back to T=256    │
-└──────────────┬──────────────────┘
-               ▼
-    Output Logits: (batch, 256, 88)
-    → Sigmoid → Threshold@0.96 → Binary Note Activations
-```
-
-**Trainable parameters:** ~12.4M
-
----
-
-### Architecture 3: Hybrid Dual-Head (`model_type = 'hybrid'`)
-
-Research-inspired design with separate **onset** and **frame** detection heads — mimicking the two-stage approach used in state-of-the-art AMT systems (e.g., Onsets and Frames, Piano Transcription).
-
-```
-Input → Acoustic CNN (48→96 filters, freq-pool)
-      → Reshape → BiLSTM (256 hidden, 2 layers, bidirectional)
-      → output (batch, time, 512)
-            ├── Onset Head:  Linear(512→256→88)  [note attack detection]
-            └── Frame Head:  Linear(512→256→88)  [note sustain detection]
-      → Final output = frame_logits
-        (can be combined: (onset + frame) / 2 for onset-aware decoding)
-```
-
----
-
-### Self-Attention Mechanism
-
-```python
-class AttentionLayer(nn.Module):
-    """Learns which timesteps to weight when computing context"""
-    def __init__(self, hidden_size):
-        self.attention = nn.Linear(hidden_size, 1)
-
-    def forward(self, lstm_output):
-        # lstm_output: (batch, time, 512)
-        weights = softmax(self.attention(lstm_output), dim=1)  # (batch, time, 1)
-        context = sum(weights * lstm_output, dim=1, keepdim=True)
-        return context.expand_as(lstm_output)  # broadcast to all timesteps
-```
-
----
-
-## 📁 Project Structure
-
-```
-Lyra-Audio_to_MIDI-Converter/
-│
-├── 📄 config.py                        # Central config — all hyperparams & paths
-├── 📄 model.py                         # Baseline simple CNN model
-├── 📄 model_improved.py                # Improved CNN-BiLSTM-Attention + Hybrid
-├── 📄 dataset.py                       # Dataset class, data loading, preprocessing
-├── 📄 utils.py                         # Metrics, checkpointing, helper functions
-├── 📄 predict.py                       # Inference: audio → MIDI prediction
-├── 📄 test.py                          # Evaluation / test-set metrics
-├── 📄 train_improved.py                # Training script (improved model)
-├── 📄 train_enhanced.py                # Training script with additional augmentations
-│
-├── 📓 train.ipynb                      # Main training notebook (recommended entry point)
-├── 📓 complete_training_pipeline.ipynb # End-to-end: raw audio → trained model → MIDI
-├── 📓 evaluate_improved_model.ipynb    # Evaluation, confusion matrices, error analysis
-│
-├── 📁 utilities/
-│   ├── 1_extract_audio.py              # Step 1: Extract .wav files from dataset source
-│   ├── 2_generate_spectrograms.py      # Step 2: Compute & save CQT spectrograms as .npy
-│   ├── 3_create_labels.py              # Step 3: Parse MIDI annotations → binary label arrays
-│   ├── audio_under_30.py               # Filter/clip audio clips to ≤30 seconds
-│   └── visualize.py                    # Plot spectrograms, piano rolls, predictions
-│
-├── 📁 train/                           # Training split — MIDI label files (.npy)
-├── 📁 test/                            # Test split — MIDI label files (.npy)
-│
-└── 📄 README.md
-```
-
-> **Note:** Spectrogram `.npy` files and model checkpoints are **not committed** to the repo. See [Data Preparation](#-data-preparation) to generate them.
-
----
-
-## ⚙️ Configuration
-
-All hyperparameters live in `config.py`. Edit this before training.
-
-```python
-class Config:
-    # ── Paths ──────────────────────────────────────────────────────────────
-    DATA_DIR          = 'processed_data'          # Root data directory
-    TRAIN_SPEC_DIR    = f"{DATA_DIR}/train/spectrograms"
-    TRAIN_LABEL_DIR   = f"{DATA_DIR}/train/labels"
-    TEST_SPEC_DIR     = f"{DATA_DIR}/test/spectrograms"
-    TEST_LABEL_DIR    = f"{DATA_DIR}/test/labels"
-
-    # ── Data ───────────────────────────────────────────────────────────────
-    N_FREQ_BINS       = 84          # CQT bins (A0=21 to C8=108, 7 octaves)
-    N_MIDI_NOTES      = 88          # Full piano: MIDI 21–108
-    DATA_FRACTION     = 1.0         # 0.1 = 10% for quick experiments
-    SEQUENCE_LENGTH   = 256         # Time steps per training chunk
-    OVERLAP           = 128         # 50% overlap = data augmentation via sliding window
-
-    # ── Model ──────────────────────────────────────────────────────────────
-    MODEL_TYPE        = 'improved'  # 'simple' | 'improved' | 'hybrid'
-    CNN_CHANNELS      = [32, 64, 64]
-    LSTM_HIDDEN_SIZE  = 256
-    LSTM_LAYERS       = 3
-    DROPOUT           = 0.2
-
-    # ── Training ───────────────────────────────────────────────────────────
-    BATCH_SIZE        = 16
-    LEARNING_RATE     = 0.0005
-    NUM_EPOCHS        = 30
-    EARLY_STOPPING_PATIENCE = 15
-    POS_WEIGHT        = 15.0        # BCE weight for imbalanced classes (~2% positive)
-
-    # ── Inference ──────────────────────────────────────────────────────────
-    PREDICTION_THRESHOLD = 0.96     # High precision mode; use 0.85–0.90 for best F1
-
-    # ── Experiment Tracking ────────────────────────────────────────────────
-    WANDB_PROJECT     = "midii"
-    WANDB_ENTITY      = "your-username"
-
-    # ── Hardware ───────────────────────────────────────────────────────────
-    DEVICE            = "cuda"      # Auto-falls back to CPU
-    CHECKPOINT_DIR    = "dl_files/checkpoints"
-    SAVE_BEST_ONLY    = True
-```
-
-### Threshold Guide
-
-| Threshold | Mode | Use When |
-|---|---|---|
-| `0.96` | Ultra-precise | Demo / showcase — minimal false positives |
-| `0.85–0.90` | Best F1 | Balanced precision/recall for evaluation |
-| `0.70` | High recall | When missing notes is worse than false positives |
-
----
-
-## 🚀 Setup
-
-### Prerequisites
-
-- Python 3.8+
-- CUDA-capable GPU recommended (falls back to CPU automatically)
-- ~10GB storage for processed spectrogram data
-
-### Installation
+## Quick start
 
 ```bash
-# 1. Clone the repository
-git clone https://github.com/yaadhuu/Lyra-Audio_to_MIDI-Converter.git
-cd Lyra-Audio_to_MIDI-Converter
+python -m venv .venv && .venv/Scripts/activate        # Windows (use bin/activate on macOS/Linux)
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt
 
-# 2. Create and activate virtual environment
-python -m venv venv
-source venv/bin/activate        # Linux / macOS
-# venv\Scripts\activate         # Windows
-
-# 3. Install dependencies
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
-pip install librosa numpy scipy matplotlib pandas scikit-learn wandb pretty_midi jupyter
-
-# 4. (Optional) Log in to WandB for experiment tracking
-wandb login
+python smoke_test.py      # synthetic audio -> prepare -> train -> evaluate -> MIDI, a few minutes on CPU
+pytest                    # unit tests
 ```
 
----
-
-## 📊 Data Preparation
-
-Lyra uses the **MAPS** or **MAESTRO** dataset (or any paired audio+MIDI dataset). The preprocessing pipeline converts raw audio into fixed-length CQT spectrogram chunks with aligned binary note labels.
-
-### Step 1 — Extract Audio
+Transcribe a recording with a trained checkpoint:
 
 ```bash
-python utilities/1_extract_audio.py
+python transcribe.py song.wav --ckpt runs/lyra/best.pt --out song.mid --plot song.png
 ```
 
-Extracts `.wav` files from the dataset source and organizes them into `processed_data/train/wavs/` and `processed_data/test/wavs/`.
-
-### Step 2 — Generate CQT Spectrograms
+Run the web demo (upload audio, download MIDI, see the piano roll):
 
 ```bash
-python utilities/2_generate_spectrograms.py
+pip install gradio
+python app.py --ckpt runs/lyra/best.pt
 ```
 
-Computes Constant-Q Transform spectrograms using Librosa and saves them as `.npy` arrays:
-- **84 frequency bins** — logarithmic scale covering A0 to C8
-- Each file saved as `(84, T)` float32 array
+## Training on OMAPS
 
-### Step 3 — Create MIDI Labels
+The [OMAPS dataset](https://github.com/itec-hust/OMAPS) has 106 recordings (80 train, 26 test, about 216 minutes) of a Yamaha P-115 with MIDI-aligned labels. The labels are in [`data/OMAPS-labels`](data/OMAPS-labels); the audio is about 2.8 GB, so it is downloaded rather than committed.
+
+The easiest route is the notebook [`notebooks/train_colab.ipynb`](notebooks/train_colab.ipynb), which runs everything on a free Colab or Kaggle GPU. Locally:
 
 ```bash
-python utilities/3_create_labels.py
+git clone --depth 1 https://github.com/itec-hust/OMAPS data/OMAPS
+python prepare_data.py --data-root data/OMAPS --out processed_v2
+python train.py --data processed_v2 --size base --epochs 80      # GPU
+python train.py --data processed_v2 --size small --epochs 40     # CPU
+python evaluate.py --ckpt runs/lyra/best.pt --data processed_v2/test
 ```
 
-Parses corresponding `.mid` files, generates per-frame binary activation matrices of shape `(T, 88)` — one binary value per MIDI note per time frame.
+`train.py` holds out 10% of the training files for validation, selects the checkpoint and tunes the decoding thresholds on that split, and only then scores the test set once. Results land in `runs/lyra/results.json`.
 
-### Expected Directory Layout After Preprocessing
+## Design
+
+| Part | Choice | Why |
+| --- | --- | --- |
+| Features (`lyra/features.py`) | Log-magnitude CQT, 264 bins with each key centred in its 3-bin group, fixed −60 to +40 dB range | Each piano key maps to exactly 3 bins, and the same normalisation is used everywhere |
+| Model (`lyra/model.py`) | CNN front end that pools frequency to one column per key, then two BiGRU stacks | Onset and frame heads as in *Onsets and Frames*; the frame stack sees the onset predictions |
+| Labels (`lyra/data.py`) | Frame targets plus 2-frame onset targets | Lets the decoder split repeated notes on the same key |
+| Training (`train.py`) | Random crops, AdamW + OneCycle, EMA weights, mixed precision on GPU | Pitch-shift, gain, noise and SpecAugment-style masking |
+| Decoding (`lyra/decode.py`) | A note starts at an onset peak and lasts while frame probability stays above the threshold | Thresholds are tuned on validation, never on test |
+| Metrics (`lyra/metrics.py`) | `mir_eval` note F1 (50 ms onset tolerance), note-with-offset F1, frame F1 | Note-level F1 is the standard transcription metric; frame accuracy is about 98% even for an empty prediction |
+
+Model sizes:
+
+| Size | Parameters | Use |
+| --- | --- | --- |
+| small | 0.85 M | CPU training and inference |
+| base | 1.9 M | Single consumer GPU |
+| large | 3.9 M | Best accuracy |
+
+The v1 model had 26.7 M parameters.
+
+## Results
+
+**v1 (course project).** Frame-level on the OMAPS test split: precision 0.72, recall 0.55, F1 0.62 in the project report; the best notebook run reached precision 0.71, recall 0.60, F1 0.65. Both numbers are optimistic, because v1 chose its checkpoint and its 0.96 threshold on that same test split.
+
+**v2.** Train with the notebook above and record `runs/lyra/results.json` here. The test split is touched once, after model selection on validation.
+
+## What v2 fixes
+
+| Problem in v1 | Effect | Fix in v2 |
+| --- | --- | --- |
+| CQT started at C1 (MIDI 24) with 84 bins | The 3 lowest keys were invisible and bins did not line up with the 88 label columns | 264 bins from A0, 3 per key |
+| Spectrograms min-max normalised per file in training, raw dB in `predict.py` | The model saw different inputs at test time | One shared feature function with a fixed dB range |
+| `predict.py` imported three modules that were not in the repo | Inference did not run | `transcribe.py` writes MIDI and a piano roll |
+| Frame-only output | Repeated notes merged into one long note | Onset head and onset-gated decoding |
+| Checkpoint and threshold chosen on the test set | Reported scores were inflated | Validation split for selection, test scored once |
+| Frame accuracy as the headline metric | Near 98% even when nothing is predicted | `mir_eval` note-level and frame-level precision, recall, F1 |
+| 4× time pooling, then interpolation back | Lost onset timing | Full time resolution |
+| Hard-coded local data path and W&B account | Ran only on one machine | Command-line arguments |
+| A README table claiming about 93% F1 | Not supported by any evaluation output | Removed; numbers above come from the notebooks and report |
+
+The v1 code is kept in [`legacy/`](legacy) for reference.
+
+## Project layout
 
 ```
-processed_data/
-├── train/
-│   ├── spectrograms/     # *.npy  shape: (84, T)
-│   ├── labels/           # *.npy  shape: (T, 88)
-│   └── wavs/             # *.wav  raw audio
-└── test/
-    ├── spectrograms/
-    ├── labels/
-    └── wavs/
+lyra/                  package: features, data, model, decoding, metrics, inference, EMA, plotting
+train.py               training, validation-based selection, threshold tuning, single test run
+evaluate.py            score a checkpoint on a prepared split
+transcribe.py          audio file -> MIDI (+ piano-roll PNG)
+prepare_data.py        audio + labels -> cached CQT features and targets
+app.py                 Gradio demo
+smoke_test.py          end-to-end run on synthetic audio
+tests/                 unit tests (feature alignment, labels, decoding, metrics, model shapes)
+notebooks/             Colab/Kaggle training notebook
+data/OMAPS-labels/     OMAPS annotations (onset, offset, MIDI pitch)
+legacy/                original v1 code
 ```
 
-> Update `DATA_DIR` in `config.py` to point to this directory before training.
+## References
 
----
-
-## 🎮 Usage
-
-### Option A: Jupyter Notebook (Recommended)
-
-```bash
-# Main training workflow
-jupyter notebook train.ipynb
-
-# Full pipeline: raw audio → trained model → MIDI output
-jupyter notebook complete_training_pipeline.ipynb
-
-# Evaluation and metrics
-jupyter notebook evaluate_improved_model.ipynb
-```
-
-### Option B: Training Script
-
-```bash
-# Train with improved CNN-BiLSTM-Attention model
-python train_improved.py
-
-# Train with enhanced augmentations
-python train_enhanced.py
-```
-
-### Option C: Run Inference on a New Audio File
-
-**Command line:**
-```bash
-python predict.py --audio_file path/to/piano_recording.wav --output output.mid
-```
-
-**Python API:**
-```python
-from predict import AudioToMIDIPredictor
-from config import Config
-
-# Initialize predictor (loads trained checkpoint automatically)
-predictor = AudioToMIDIPredictor(Config)
-
-# Run inference
-midi_output = predictor.predict('piano_recording.wav')
-
-# Save MIDI
-midi_output.write('output.mid')
-print("MIDI saved to output.mid")
-```
-
----
-
-## 📈 Results
-
-### Model Performance (Test Set)
-
-| Model | Precision | Recall | F1 Score | Params |
-|---|---|---|---|---|
-| Simple CNN | ~78% | ~71% | ~74% | ~1.2M |
-| CNN-BiLSTM | ~91% | ~88% | ~89% | ~8.3M |
-| **CNN-BiLSTM-Attention** | **~94%** | **~92%** | **~93%** | **~12.4M** |
-| Hybrid (Dual-Head) | ~92% | ~90% | ~91% | ~9.8M |
-
-> Metrics evaluated at threshold=0.85–0.90 for best F1. Threshold=0.96 optimizes precision.
-
-### Training Configuration Used
-
-| Hyperparameter | Value |
-|---|---|
-| Epochs | 30 (early stop @ patience=15) |
-| Batch Size | 16 |
-| Learning Rate | 0.0005 (Adam) |
-| Positive BCE Weight | 15.0 |
-| Sequence Length | 256 frames |
-| Overlap (Augmentation) | 128 frames (50%) |
-| Validation Split | 20% |
-| Dataset Fraction | 100% |
-
----
-
-## 📓 Notebooks
-
-| Notebook | Purpose |
-|---|---|
-| `train.ipynb` | Main training loop — data loading, model init, training, checkpointing |
-| `complete_training_pipeline.ipynb` | End-to-end pipeline from raw `.wav` files to MIDI output in one run |
-| `evaluate_improved_model.ipynb` | Detailed evaluation — per-note F1, piano roll visualizations, error analysis |
-
----
-
-## 🔬 Technical Deep Dive
-
-### Why CQT over Mel Spectrogram?
-
-The **Constant-Q Transform** spaces frequency bins logarithmically — exactly matching the pitch-to-frequency relationship of musical notes. Each semitone occupies the same number of bins regardless of octave, making patterns like intervals and chords look identical across registers. This gives the CNN a translation-equivariant representation over pitch, which is physically meaningful for piano transcription.
-
-### Why BiLSTM over Unidirectional LSTM?
-
-In offline transcription (processing a full recording), the model has access to both past and future context. A **bidirectional** LSTM reads the sequence both forward and backward, doubling the effective context window at each frame. This is especially useful for resolving ambiguous note onsets that only become clear from subsequent frames.
-
-### Handling Class Imbalance
-
-In piano recordings, silence dominates — typically only ~2% of (note, frame) pairs are active. Training naively causes the model to predict silence everywhere (high accuracy, zero recall). This is addressed via:
-
-- **Weighted BCE:** `pos_weight=15.0` increases the gradient contribution of positive (note-active) frames by 15×
-- **Sliding window overlap:** 50% overlap during chunking effectively doubles positive training samples
-
-### Post-processing at Inference
-
-Raw model outputs are probability values per note per frame. Lyra applies:
-
-1. **Sigmoid activation** → probabilities in [0, 1]
-2. **Threshold @ 0.96** → binary note activations
-3. **Minimum duration filtering** → removes spurious single-frame activations
-4. **MIDI assembly** → note-on / note-off events with velocity from confidence scores
-
----
-
-## 🔧 Troubleshooting
-
-**CUDA out of memory:**
-```python
-# In config.py, reduce batch size
-BATCH_SIZE = 8   # down from 16
-```
-
-**Force CPU training:**
-```python
-import os
-os.environ['CUDA_VISIBLE_DEVICES'] = ''
-```
-
-**Data not found errors:**
-```python
-# In config.py, set absolute path
-DATA_DIR = '/absolute/path/to/processed_data'
-```
-
-**WandB offline mode:**
-```bash
-WANDB_MODE=offline python train_improved.py
-```
-
-**Low F1 score:**
-Lower `PREDICTION_THRESHOLD` in `config.py` — try `0.85` or `0.90` for better recall at the cost of some precision.
-
----
-
-## 🗺️ Roadmap
-
-- [ ] Add `requirements.txt` with pinned versions
-- [ ] Complete inference script with MIDI file writing (`predict.py`)
-- [ ] Add model weights download link (pretrained checkpoint)
-- [ ] Support for non-piano instruments (guitar, violin)
-- [ ] Real-time transcription via microphone input
-- [ ] Onset velocity prediction (currently outputs binary activations)
-- [ ] Export to MusicXML / sheet music via MuseScore
-
----
-
-## 📚 References
-
-- Brown, J.C. (1991). [Calculation of a constant Q spectral transform](https://asa.scitation.org/doi/10.1121/1.400476). *JASA*.
-- Hawthorne et al. (2018). [Onsets and Frames: Dual-Objective Piano Transcription](https://arxiv.org/abs/1710.11153). *ISMIR*.
-- Kong et al. (2021). [High-resolution Piano Transcription with Pedals](https://arxiv.org/abs/2010.01815). *TASLP*.
-- Librosa: [CQT Documentation](https://librosa.org/doc/main/generated/librosa.cqt.html)
-- PyTorch: [LSTM Documentation](https://pytorch.org/docs/stable/generated/torch.nn.LSTM.html)
-
----
-
-## 👤 Author
-
-**Yeadhu Krishna P**
-- GitHub: [@yaadhuu](https://github.com/yaadhuu)
-- LinkedIn: [yadhu-krishna-6424972bb](https://linkedin.com/in/yadhu-krishna-6424972bb)
-- Email: yeadhukrishna.p@gmail.com
-
----
-
-<div align="center">
-  <sub>Built with PyTorch • CQT Spectrograms • Bidirectional LSTM • Self-Attention</sub>
-</div>
+- C. Hawthorne et al., *Onsets and Frames: Dual-Objective Piano Transcription*, ISMIR 2018.
+- C. Schörkhuber and A. Klapuri, *Constant-Q Transform Toolbox for Music Processing*, SMC 2010.
+- OMAPS dataset, [itec-hust/OMAPS](https://github.com/itec-hust/OMAPS).

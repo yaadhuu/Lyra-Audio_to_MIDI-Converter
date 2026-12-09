@@ -11,3 +11,4 @@ data/OMAPS/
 wandb/
 !examples/*.mid
 *.log
+checkpoints/

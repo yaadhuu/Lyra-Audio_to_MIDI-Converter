@@ -7,3 +7,5 @@ pretty_midi
 mir_eval
 matplotlib
 tqdm
+piano_transcription_inference==0.0.6   # MAESTRO-pretrained baseline (lyra/pretrained.py)
+audioread

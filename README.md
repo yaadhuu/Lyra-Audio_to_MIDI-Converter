@@ -55,6 +55,18 @@ python evaluate.py --ckpt runs/lyra/best.pt --data processed_v2/test
 
 `train.py` holds out 10% of the training files for validation, selects the checkpoint and tunes the decoding thresholds on that split, and only then scores the test set once. Results land in `runs/lyra/results.json`.
 
+## Pretrained baseline and fine-tuning
+
+OMAPS has about 3.5 hours of audio, which limits any model trained on it alone. As a comparison point, Lyra also wraps the high-resolution piano model of Kong et al., trained on MAESTRO (about 200 hours), in [`lyra/pretrained.py`](lyra/pretrained.py):
+
+```bash
+python pretrained_eval.py --data data/OMAPS --split test              # MAESTRO model, unchanged
+python finetune_pretrained.py --data data/OMAPS --out runs/finetune   # fine-tune on OMAPS train
+python pretrained_eval.py --ckpt runs/finetune/best.pth --split test
+```
+
+Fine-tuning uses the same rules as `train.py`: the checkpoint and thresholds are chosen on a validation split of the training files, the untouched pretrained model (epoch 0) is one of the candidates, and the test split is scored once. Targets follow the original model: onset and offset regression targets that peak at the exact event time and fall to zero 50 ms away. BatchNorm statistics stay frozen, and the velocity head is not trained because OMAPS has no velocity labels.
+
 ## Design
 
 | Part | Choice | Why |
@@ -80,7 +92,13 @@ The v1 model had 26.7 M parameters.
 
 **v1 (course project).** Frame-level on the OMAPS test split: precision 0.72, recall 0.55, F1 0.62 in the project report; the best notebook run reached precision 0.71, recall 0.60, F1 0.65. Both numbers are optimistic, because v1 chose its checkpoint and its 0.96 threshold on that same test split.
 
-**v2.** Train with the notebook above and record `runs/lyra/results.json` here. The test split is touched once, after model selection on validation.
+**v2.** Run the notebook and fill in this table from the three result files. Every row is note-level `mir_eval` F1 on the OMAPS test split, scored once.
+
+| Model | Note-onset F1 | Note + offset F1 | Frame F1 |
+| --- | --- | --- | --- |
+| Lyra v2, trained on OMAPS only | | | |
+| Kong et al. MAESTRO model, no fine-tuning | | | |
+| Kong et al. MAESTRO model, fine-tuned on OMAPS | | | |
 
 ## What v2 fixes
 
@@ -105,6 +123,8 @@ lyra/                  package: features, data, model, decoding, metrics, infere
 train.py               training, validation-based selection, threshold tuning, single test run
 evaluate.py            score a checkpoint on a prepared split
 transcribe.py          audio file -> MIDI (+ piano-roll PNG)
+pretrained_eval.py     score the MAESTRO-pretrained (or fine-tuned) model on OMAPS
+finetune_pretrained.py fine-tune the MAESTRO-pretrained model on OMAPS
 prepare_data.py        audio + labels -> cached CQT features and targets
 app.py                 Gradio demo
 smoke_test.py          end-to-end run on synthetic audio
@@ -117,5 +137,6 @@ legacy/                original v1 code
 ## References
 
 - C. Hawthorne et al., *Onsets and Frames: Dual-Objective Piano Transcription*, ISMIR 2018.
+- Q. Kong et al., *High-resolution Piano Transcription with Pedals by Regressing Onset and Offset Times*, IEEE/ACM TASLP 2021.
 - C. Schörkhuber and A. Klapuri, *Constant-Q Transform Toolbox for Music Processing*, SMC 2010.
 - OMAPS dataset, [itec-hust/OMAPS](https://github.com/itec-hust/OMAPS).

@@ -80,14 +80,23 @@ def predict(model, audio, device, batch=None):
     return res
 
 
-def decode(out, onset_thr=0.3, offset_thr=0.3, frame_thr=0.1):
-    """Model outputs -> [(onset_s, offset_s, midi_pitch)] with the original post-processor."""
+def decode(out, onset_thr=0.3, offset_thr=0.3, frame_thr=0.1, shift=0.0):
+    """Model outputs -> [(onset_s, offset_s, midi_pitch)] with the original post-processor.
+    shift (seconds) moves every note later; it corrects a constant timing bias
+    and is calibrated on validation data, never on test."""
     from piano_transcription_inference.utilities import RegressionPostProcessor
     pp = RegressionPostProcessor(FPS, classes_num=88, onset_threshold=onset_thr,
                                  offset_threshold=offset_thr, frame_threshold=frame_thr,
                                  pedal_offset_threshold=0.2)
     notes, _ = pp.output_dict_to_midi_events(out)
-    return [(e["onset_time"], e["offset_time"], e["midi_note"]) for e in notes]
+    return shift_notes([(e["onset_time"], e["offset_time"], e["midi_note"]) for e in notes], shift)
+
+
+def shift_notes(notes, d):
+    """Move notes d seconds later, clamped at 0 s."""
+    if not d:
+        return notes
+    return [(max(0.0, a + d), max(0.01, b + d), p) for a, b, p in notes]
 
 
 # --------------------------------------------------------------- targets
@@ -155,10 +164,10 @@ def load_items(root, split):
     return items
 
 
-def score(items, outs, onset_thr=0.3, frame_thr=0.1):
+def score(items, outs, onset_thr=0.3, frame_thr=0.1, shift=0.0):
     """Note metrics (mir_eval, 50 ms onset tolerance) and frame metrics at 100 fps."""
     from .metrics import evaluate_notes, frame_prf
-    ests = [decode(o, onset_thr, 0.3, frame_thr) for o in outs]
+    ests = [decode(o, onset_thr, 0.3, frame_thr, shift) for o in outs]
     res = evaluate_notes([it["notes"] for it in items], ests)
     pred = np.concatenate([o["frame_output"] > frame_thr for o in outs])
     ref = np.concatenate([make_targets(it["notes"], 0.0, len(o["frame_output"]))[2]
@@ -167,12 +176,21 @@ def score(items, outs, onset_thr=0.3, frame_thr=0.1):
     return res
 
 
-def tune_thresholds(items, outs):
-    """Grid search on VALIDATION data only. Objective: note-onset F1."""
-    best = (-1.0, 0.3, 0.1)
+SHIFTS_MS = (-20, -10, 0, 10, 20, 30, 40)
+
+
+def tune_thresholds(items, outs, shifts_ms=(0,)):
+    """Grid search on VALIDATION data only. Objective: note-onset F1.
+    With shifts_ms, also calibrates a constant onset shift (seconds in "shift")."""
+    from .metrics import evaluate_notes
+    refs = [it["notes"] for it in items]
+    best = (-1.0, 0.3, 0.1, 0.0)
     for on in (0.2, 0.3, 0.4, 0.5, 0.6):
         for fr in (0.1, 0.2, 0.3, 0.4):
-            f = score(items, outs, on, fr)["note_onset"]["f1"]
-            if f > best[0]:
-                best = (f, on, fr)
-    return dict(onset=best[1], frame=best[2])
+            ests = [decode(o, on, 0.3, fr) for o in outs]
+            for ms in shifts_ms:
+                d = ms / 1000.0
+                f = evaluate_notes(refs, [shift_notes(e, d) for e in ests])["note_onset"]["f1"]
+                if f > best[0]:
+                    best = (f, on, fr, d)
+    return dict(onset=best[1], frame=best[2], shift=best[3])

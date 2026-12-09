@@ -28,7 +28,9 @@ fr = thr["frame"] if a.frame_thr is None else a.frame_thr
 
 items = load_items(a.data, a.split)
 outs = [predict(model, it["audio"], dev) for it in items]
-res = dict(ckpt=a.ckpt, split=a.split, thresholds=dict(onset=on, frame=fr), **score(items, outs, on, fr))
+shift = thr.get("shift", 0.0)
+res = dict(ckpt=a.ckpt, split=a.split, thresholds=dict(onset=on, frame=fr, shift=shift),
+           **score(items, outs, on, fr, shift))
 print(json.dumps(res, indent=1))
 os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
 json.dump(res, open(a.out, "w"), indent=1)

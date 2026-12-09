@@ -120,6 +120,6 @@ def test_finetune_loop_runs_end_to_end(tmp_path, monkeypatch):
                                       "--crop-seconds", "1", "--device", "cpu", "--val-frac", "0.25"])
     ft.main()
     res = json.load(open(tmp_path / "run" / "results.json"))
-    assert set(res["thresholds"]) == {"onset", "frame"}
+    assert set(res["thresholds"]) == {"onset", "frame", "shift"}
     assert 0 <= res["test"]["note_onset"]["f1"] <= 1
     assert len(json.load(open(tmp_path / "run" / "history.json"))) == 3     # epoch 0 + 2 epochs

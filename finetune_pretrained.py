@@ -77,8 +77,8 @@ def main():
     params = [q for q in model.parameters() if q.requires_grad]
     opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=a.epochs * steps)
-    use_amp = dev.type == "cuda"
-    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+    # fp32 on purpose: under fp16 autocast the model's log-mel front end overflows,
+    # the sigmoid outputs become NaN and the BCE kernel asserts on CUDA.
 
     def validate():
         return score(val, [predict(model, it["audio"], dev) for it in val])["note_onset"]["f1"]
@@ -93,21 +93,22 @@ def main():
     save(0)
     for ep in range(1, a.epochs + 1):
         model.train(); freeze_batchnorm(model)
-        t0, tot = time.time(), 0.0
+        t0, tot, skipped = time.time(), 0.0, 0
         for _ in range(steps):
             X, on, off, fr = (torch.from_numpy(v).to(dev) for v in sample_batch(train, p, a.batch, rng, seg))
-            with torch.autocast(device_type=dev.type, dtype=torch.float16, enabled=use_amp):
-                out = model(X)
+            out = model(X)
             loss = note_loss(out, on, off, fr)
             opt.zero_grad(set_to_none=True)
-            scaler.scale(loss).backward()
-            scaler.unscale_(opt)
+            if not torch.isfinite(loss):
+                skipped += 1; sched.step(); continue
+            loss.backward()
             torch.nn.utils.clip_grad_norm_(params, 1.0)
-            scaler.step(opt); scaler.update(); sched.step()
+            opt.step(); sched.step()
             tot += loss.item()
         f = validate()
-        history.append(dict(epoch=ep, loss=tot / steps, val_note_onset_f1=f))
-        print(f"ep {ep:3d}  loss {tot / steps:.4f}  val note-onset F1 {f:.4f}  ({time.time() - t0:.0f}s)", flush=True)
+        history.append(dict(epoch=ep, loss=tot / max(1, steps - skipped), val_note_onset_f1=f))
+        print(f"ep {ep:3d}  loss {tot / max(1, steps - skipped):.4f}  val note-onset F1 {f:.4f}  "
+              f"skipped {skipped}  ({time.time() - t0:.0f}s)", flush=True)
         if f > best:
             best = f
             save(ep)

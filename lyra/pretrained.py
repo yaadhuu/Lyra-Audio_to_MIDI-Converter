@@ -126,49 +126,10 @@ def make_targets(notes, start_s, n_frames):
 
 
 def note_loss(out, on, off, fr):
-    """BCE on the three heads that OMAPS labels cover (no velocity labels)."""
-    bce = lambda p, y: F.binary_cross_entropy(p.float().clamp(1e-7, 1 - 1e-7), y)
-    return bce(out["reg_onset_output"], on) + bce(out["reg_offset_output"], off) + bce(out["frame_output"], fr)
-
-
-# ----------------------------------------------------------- evaluation
-def load_items(root, split):
-    """<root>/<split>/*.txt plus matching audio -> [dict(name, audio, notes)]."""
-    import glob
-    from .data import _find_audio, parse_annotations
-    d = os.path.join(root, split)
-    dirs = [d, os.path.join(d, "wav"), os.path.join(d, "wavs"), root]
-    items = []
-    for txt in sorted(glob.glob(os.path.join(d, "*.txt"))):
-        stem = os.path.splitext(os.path.basename(txt))[0]
-        audio = _find_audio(stem, dirs)
-        if audio is None:
-            continue
-        items.append(dict(name=stem, audio=load_audio(audio), notes=parse_annotations(txt)))
-    if not items:
-        raise FileNotFoundError(f"no audio + .txt pairs in {d}")
-    print(f"[{split}] {len(items)} files, {sum(len(i['audio']) for i in items) / SR / 60:.1f} min")
-    return items
-
-
-def score(items, outs, onset_thr=0.3, frame_thr=0.1):
-    """Note metrics (mir_eval, 50 ms onset tolerance) and frame metrics at 100 fps."""
-    from .metrics import evaluate_notes, frame_prf
-    ests = [decode(o, onset_thr, 0.3, frame_thr) for o in outs]
-    res = evaluate_notes([it["notes"] for it in items], ests)
-    pred = np.concatenate([o["frame_output"] > frame_thr for o in outs])
-    ref = np.concatenate([make_targets(it["notes"], 0.0, len(o["frame_output"]))[2]
-                          for it, o in zip(items, outs)])
-    res["frame"] = frame_prf(pred, ref > 0)
-    return res
-
-
-def tune_thresholds(items, outs):
-    """Grid search on VALIDATION data only. Objective: note-onset F1."""
-    best = (-1.0, 0.3, 0.1)
-    for on in (0.2, 0.3, 0.4, 0.5, 0.6):
-        for fr in (0.1, 0.2, 0.3, 0.4):
-            f = score(items, outs, on, fr)["note_onset"]["f1"]
-            if f > best[0]:
-                best = (f, on, fr)
-    return dict(onset=best[1], frame=best[2])
+    """BCE on the three heads that OMAPS labels cover (no velocity labels).
+    Returns NaN (for the caller to skip the batch) if the model produced
+    non-finite outputs, since the CUDA BCE kernel asserts on them."""
+    ps = [out[k].float() for k in ("reg_onset_output", "reg_offset_output", "frame_output")]
+    if not all(bool(torch.isfinite(p).all()) for p in ps):
+        return torch.tensor(float("nan"), device=ps[0].device)
+    return sum(F.binary_cross_entropy(p.clamp(1e-7, 1 - 1e-7), y) for p, y in zip(ps, (on, off, fr)))
